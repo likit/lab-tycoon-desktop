@@ -1380,7 +1380,10 @@ def create_order_list_window():
         rows, orders = load_orders()
         flagged_orders_local = load_flagged_orders()
         flagged_rows = flagged_order_rows(flagged_orders_local)
-        window.find_element('-ORDER-TABLE-').update(values=rows)
+        order_table = window.find_element('-ORDER-TABLE-')
+        order_table.update(values=rows)
+        # A table refresh can leave selected row positions attached to new rows.
+        order_table.Widget.selection_remove(order_table.Widget.selection())
         window.find_element('-STEWARD-TABLE-').update(values=flagged_rows)
         update_source_status(window, get_active_order_source())
         update_row_counts(window, rows, flagged_rows)
@@ -1487,7 +1490,17 @@ def create_order_list_window():
             if type(get_active_order_source()) is not SQLiteOrderSource or not selected:
                 sg.popup_error('Select SQLite and one or more manually created orders to print labels.')
             else:
-                print_labels([data[index][0] for index in selected])
+                try:
+                    label_result = print_labels([data[index][0] for index in selected])
+                except Exception as exc:
+                    sg.popup_error(f'Could not save labels: {exc}')
+                else:
+                    if label_result is not None:
+                        path, opened = label_result
+                        message = f'Labels saved to {path}.'
+                        if not opened:
+                            message += ' They could not be opened automatically.'
+                        sg.popup_ok(message)
         elif event in ('-ANALYZE-SELECTED-ORDERS-', '-ANALYZE-ALL-ORDERS-'):
             if not isinstance(get_active_order_source(), SQLiteOrderSource):
                 sg.popup_error('Select SQLite or import a Simulation run to analyze LIS orders.', keep_on_top=True)

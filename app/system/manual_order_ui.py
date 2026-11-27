@@ -13,16 +13,15 @@ from app.ui_styles import create_window
 
 
 def print_labels(order_ids):
-    try:
-        content = labels_html(order_ids)
-        filename = sg.popup_get_file('Save printable barcode labels', save_as=True,
-            default_extension='.html', file_types=(('HTML', '*.html'),))
-        if filename:
-            path = Path(filename).resolve()
-            path.write_text(content, encoding='utf-8')
-            webbrowser.open(path.as_uri())
-    except Exception as exc:
-        sg.popup_error(f'Could not prepare labels: {exc}')
+    content = labels_html(order_ids)
+    filename = sg.popup_get_file('Save printable barcode labels', save_as=True,
+        default_extension='.html', file_types=(('HTML', '*.html'),))
+    if not filename:
+        return None
+    path = Path(filename).resolve()
+    path.write_text(content, encoding='utf-8')
+    opened = webbrowser.open(path.as_uri())
+    return path, opened
 
 
 def configure_containers():
@@ -76,6 +75,25 @@ def configure_containers():
         window.close()
 
 
+def _validate_order_snapshot(patient_label, doctor_label, test_labels, patient_id,
+                             doctor_id, test_ids):
+    """Reject selections whose displayed identity changed after the form opened."""
+    with Session(engine) as session:
+        patient = session.get(Customer, patient_id)
+        if patient is None or patient_label != f'{patient.hn} — {patient.fullname} (ID {patient.id})':
+            raise ValueError('The selected patient changed while this form was open. Close and reopen the order form, then select the patient again.')
+        if doctor_id is not None:
+            doctor = session.get(Doctor, doctor_id)
+            if doctor is None or doctor_label != f'{doctor.fullname} (ID {doctor.id})':
+                raise ValueError('The selected doctor changed while this form was open. Close and reopen the order form, then select the doctor again.')
+        current_tests = {test.id: test for test in session.scalars(
+            select(Test).where(Test.id.in_(test_ids), Test.active.is_(True)))}
+        if len(current_tests) != len(test_ids) or any(
+                test_labels[test_id] != f'{current_tests[test_id].code} — {current_tests[test_id].label}'
+                for test_id in test_ids):
+            raise ValueError('One or more selected tests changed while this form was open. Close and reopen the order form, then select the tests again.')
+
+
 def new_manual_order():
     ensure_schema()
     with Session(engine) as session:
@@ -97,8 +115,10 @@ def new_manual_order():
          sg.Combo(['routine', 'urgent'], default_value='routine', key='priority', readonly=True)],
         [sg.Text('Select tests (click to select or deselect):')],
         [sg.Listbox(list(tests), key='tests', select_mode=sg.LISTBOX_SELECT_MODE_MULTIPLE, size=(85, 18), enable_events=True)],
-        [sg.Text('', key='requirements', size=(85, 5))],
-        [sg.Button('Create order'), sg.Button('Create and print labels'), sg.Button('Cancel')]]
+        [sg.Text('Select one or more tests to review required containers.', key='requirements', size=(85, 5))],
+        [sg.Button('Create order', key='create_order', disabled=True),
+         sg.Button('Create and print labels', key='create_print', disabled=True),
+         sg.Button('Cancel')]]
     window = create_window('New Order', layout, modal=True, finalize=True)
     from app.searchable_combo import attach_suggestions
     patient_suggestions = attach_suggestions(window['patient'].Widget, patient_search)
@@ -109,27 +129,63 @@ def new_manual_order():
             if event in (sg.WIN_CLOSED, 'Cancel'):
                 return None
             if event == 'tests':
-                descriptions = []
+                selected_names = values.get('tests') or []
+                selected_ids = [tests[name] for name in selected_names]
+                names_by_test = {test_id: [] for test_id in selected_ids}
                 with Session(engine) as session:
-                    for name in values['tests']:
-                        names = session.scalars(select(Container.name).join(test_containers).where(test_containers.c.test_id == tests[name])).all()
-                        descriptions.append(name.split(' — ')[0] + ': ' + (', '.join(names) or 'MISSING CONTAINER REQUIREMENTS'))
-                window['requirements'].update('\n'.join(descriptions))
-            elif event in ('Create order', 'Create and print labels'):
+                    rows = session.execute(
+                        select(test_containers.c.test_id, Container.name)
+                        .join(Container, Container.id == test_containers.c.container_id)
+                        .where(test_containers.c.test_id.in_(selected_ids))
+                        .order_by(test_containers.c.test_id, Container.name)
+                    )
+                    for test_id, container_name in rows:
+                        names_by_test[test_id].append(container_name)
+                descriptions = [
+                    name.split(' — ')[0] + ': ' + (', '.join(names_by_test[tests[name]])
+                        or 'MISSING CONTAINER REQUIREMENTS')
+                    for name in selected_names
+                ]
+                missing = any(not names_by_test[test_id] for test_id in selected_ids)
+                status = '\n'.join(descriptions) if descriptions else 'Select one or more tests to review required containers.'
+                if missing:
+                    status += '\nConfigure requirements for every selected test before creating the order.'
+                window['requirements'].update(status)
+                window['create_order'].update(disabled=not selected_ids or missing)
+                window['create_print'].update(disabled=not selected_ids or missing)
+            elif event in ('create_order', 'create_print'):
                 try:
                     if values.get('patient') not in patients:
                         raise ValueError('Choose a matching patient from the Patient / HN dropdown.')
                     if values.get('doctor', '') not in doctors:
                         raise ValueError('Choose a matching doctor from the dropdown, or clear the field.')
+                    selected_test_ids = [tests[name] for name in values['tests']]
+                    _validate_order_snapshot(
+                        values['patient'], values.get('doctor', ''), values['tests'],
+                        patients[values['patient']], doctors[values.get('doctor', '')],
+                        selected_test_ids)
                     order_id = create_manual_order(patients.get(values['patient']),
-                        [tests[name] for name in values['tests']], values['priority'],
+                        selected_test_ids, values['priority'],
                         doctors.get(values['doctor']), session_manager.current_user)
                 except Exception as exc:
                     sg.popup_error(str(exc))
                     continue
-                if event == 'Create and print labels':
-                    print_labels([order_id])
-                sg.popup_ok(f'Order {order_id} created.')
+                if event == 'create_print':
+                    try:
+                        label_result = print_labels([order_id])
+                    except Exception as exc:
+                        sg.popup_error(
+                            f'Order {order_id} was created, but labels could not be saved: {exc}'
+                        )
+                    else:
+                        if label_result is None:
+                            sg.popup_ok(f'Order {order_id} was created. Label saving was cancelled.')
+                        elif label_result[1]:
+                            sg.popup_ok(f'Order {order_id} created. Labels saved to {label_result[0]} and opened in your browser.')
+                        else:
+                            sg.popup_ok(f'Order {order_id} created. Labels saved to {label_result[0]}, but could not be opened automatically.')
+                else:
+                    sg.popup_ok(f'Order {order_id} created.')
                 return order_id
     finally:
         patient_suggestions.destroy()
