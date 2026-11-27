@@ -12,6 +12,71 @@ class FloorConnection:
     output_specimens: bool
 
 
+def floor_task_poles(workflow, equipment_positions):
+    """Lay out logical steps between their nearest upstream stations and destinations.
+
+    Positions use canvas coordinates. Each downstream branch gets its own pole;
+    recursion follows task chains and stops at cycles or missing floor equipment.
+    """
+    graph = workflow.graph
+    poles, links, cached = {}, set(), {}
+
+    def station(node):
+        return equipment_positions.get(node.metadata.get('equipment_id')) if node.kind == 'equipment' else None
+
+    def upstream(node_id, seen):
+        if node_id in seen:
+            return []
+        node = workflow.get_node(node_id)
+        if node is None:
+            return []
+        position = station(node)
+        if node.kind == 'equipment':
+            return [position] if position is not None else []
+        return [point for edge in graph.incoming_edges(node_id)
+                for point in upstream(edge.source, seen | {node_id})]
+
+    def place(node_id, visiting):
+        if node_id in visiting:
+            return []
+        if node_id in cached:
+            return cached[node_id]
+        node = workflow.get_node(node_id)
+        if node is None:
+            return []
+        position = station(node)
+        if node.kind == 'equipment':
+            return [position] if position is not None else []
+        anchors = upstream(node_id, set())
+        origin = (tuple(sum(p[i] for p in anchors) / len(anchors) for i in (0, 1))
+                  if anchors else None)
+        destinations = [point for edge in graph.outgoing_edges(node_id)
+                        for point in place(edge.target, visiting | {node_id})]
+        positions = []
+        for index, target in enumerate(destinations):
+            start = origin or (target[0] - 100, target[1])
+            point = ((start[0] + target[0]) / 2, (start[1] + target[1]) / 2)
+            poles[(node_id, index)] = (node.widget.name, point)
+            positions.append(point)
+            links.add((point, target))
+        if not destinations and not graph.outgoing_edges(node_id) and origin:
+            point = (origin[0] + 70, origin[1] + 35)
+            poles[(node_id, 0)] = (node.widget.name, point)
+            positions.append(point)
+        for anchor in set(anchors):
+            # Only direct equipment parents connect here; task parents draw their own edges.
+            if any(station(workflow.get_node(edge.source)) == anchor
+                   for edge in graph.incoming_edges(node_id)):
+                links.update((anchor, point) for point in positions)
+        cached[node_id] = positions
+        return positions
+
+    for node in graph.iter_nodes():
+        if node.kind != 'equipment':
+            place(node.node_id, set())
+    return list(poles.values()), sorted(links)
+
+
 def floor_connections(workflow: Workflow, equipment_ids: set[str]) -> list[FloorConnection]:
     """Project graph paths onto placed equipment, traversing intermediate tasks."""
     connections = []

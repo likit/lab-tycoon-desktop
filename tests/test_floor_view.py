@@ -67,6 +67,32 @@ class TransportOverlayTests(unittest.TestCase):
         self.assertEqual(renderer.canvas.tag_raise.call_count, 4)
 
 
+class TaskPoleRenderingTests(unittest.TestCase):
+    def test_signposts_remain_visible_when_connection_lines_hidden(self):
+        from unittest.mock import Mock
+        from app.system.model import Workflow
+        renderer = FloorViewRenderer.__new__(FloorViewRenderer)
+        renderer.floor_plan = FloorPlan()
+        renderer.floor_plan.equipment_instances.append(
+            EquipmentInstance('CHEM-001', 'chemistry_analyzer', 3, 3))
+        renderer.workflow = Workflow()
+        source = renderer.workflow.create_node('Analyzer', kind='equipment',
+                                               metadata={'equipment_id': 'CHEM-001'})
+        renderer.workflow.create_connected_node(source.node_id, 'Result reporting')
+        renderer.canvas = Mock()
+        renderer.origin_x = renderer.origin_y = 0
+        renderer.show_directional_lines = False
+        renderer.render_task_poles()
+        self.assertEqual(renderer.canvas.create_text.call_args.kwargs['text'], 'Result reporting')
+        renderer.canvas.create_rectangle.assert_called_once()
+        # The pole itself is drawn, but the directional link is hidden.
+        self.assertEqual(renderer.canvas.create_line.call_count, 1)
+        renderer.canvas.reset_mock()
+        renderer.show_directional_lines = True
+        renderer.render_task_poles()
+        self.assertEqual(renderer.canvas.create_line.call_count, 2)
+
+
 class AnalyzerCapacityTests(unittest.TestCase):
     def renderer(self):
         from unittest.mock import Mock

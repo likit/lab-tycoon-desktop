@@ -187,7 +187,7 @@ class Test(Base):
     def __str__(self):
         return f'{self.code}: {self.tmlt_name}'
 
-    def update_from_dict(self, data, session):
+    def update_from_dict(self, data, session, *, commit=True):
         for attr in data:
             if attr not in ['id', 'specimens', 'method']:
                 if attr in ['price', 'cgd_price', 'ref_min', 'ref_max']:
@@ -209,7 +209,8 @@ class Test(Base):
             new_specimens = Specimens(label=data['specimens'])
             self.specimens = new_specimens
         session.add(self)
-        session.commit()
+        if commit:
+            session.commit()
 
     def to_dict(self):
         return {

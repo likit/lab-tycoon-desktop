@@ -163,3 +163,30 @@ def create_window(*args, parent=None, always_on_top=False, window_role=None,
     _windows.append(ref(window))
     bring_window_to_front(window)
     return window
+
+
+def lock_column_to_vertical_scroll(frame, root):
+    """Keep a scrollable Column's canvas and inner frame the same width."""
+    canvas = frame.canvas
+    content = frame.TKFrame
+    frame.xscroll = lambda event: None
+
+    def fit_width(event=None):
+        width = max(1, canvas.winfo_width())
+        canvas.itemconfigure(frame.frame_id, width=width, anchor='nw')
+        canvas.coords(frame.frame_id, 0, 0)
+        # A hidden horizontal scrollbar does not constrain the scroll region.
+        # Matching it to the viewport removes horizontal travel, including the
+        # blank margin Tk permits when the content is narrower than the canvas.
+        canvas.configure(confine=True, scrollregion=(0, 0, width,
+                         max(1, content.winfo_reqheight())))
+        canvas.xview_moveto(0)
+
+    canvas.bind('<Configure>', fit_width, add='+')
+    content.bind('<Configure>', fit_width, add='+')
+    # Toplevel bindings run before FreeSimpleGUI's global wheel bindings, which
+    # can be reinstalled whenever the pointer enters an input or text widget.
+    root.bind('<Shift-MouseWheel>', lambda event: 'break', add='+')
+    root.bind('<Shift-Button-4>', lambda event: 'break', add='+')
+    root.bind('<Shift-Button-5>', lambda event: 'break', add='+')
+    fit_width()

@@ -3,11 +3,35 @@ import unittest
 from unittest.mock import Mock
 import FreeSimpleGUI as sg
 from app.system.floor_view import _advance_floor_frame
-from app.system.floor_playback import FloorPlayback, floor_connections, tile_path, path_position
+from app.system.floor_playback import FloorPlayback, floor_connections, floor_task_poles, tile_path, path_position
 from app.system.model import Workflow
 
 
 class FloorPlaybackTests(unittest.TestCase):
+    def test_task_poles_duplicate_per_destination_at_midpoints(self):
+        workflow = Workflow()
+        source = workflow.create_node('Analyzer', kind='equipment', metadata={'equipment_id': 'A'})
+        task = workflow.create_connected_node(source.node_id, 'Result reporting')
+        for equipment_id in ('B', 'C'):
+            workflow.create_connected_node(task.node_id, equipment_id, kind='equipment',
+                                           metadata={'equipment_id': equipment_id})
+        poles, links = floor_task_poles(workflow, {'A': (0, 0), 'B': (200, 0), 'C': (0, 200)})
+        self.assertEqual(set(poles), {('Result reporting', (100, 0)), ('Result reporting', (0, 100))})
+        self.assertEqual(set(links), {((0, 0), (100, 0)), ((100, 0), (200, 0)),
+                                    ((0, 0), (0, 100)), ((0, 100), (0, 200))})
+        self.assertEqual(floor_task_poles(workflow, {'A': (0, 0)})[0], [])
+
+    def test_task_chain_terminal_and_cycle_are_finite(self):
+        workflow = Workflow()
+        source = workflow.create_node('Analyzer', kind='equipment', metadata={'equipment_id': 'A'})
+        first = workflow.create_connected_node(source.node_id, 'Validate')
+        last = workflow.create_connected_node(first.node_id, 'Release')
+        poles, links = floor_task_poles(workflow, {'A': (0, 0)})
+        self.assertEqual({label for label, _ in poles}, {'Validate', 'Release'})
+        self.assertEqual(len(links), 2)
+        workflow.graph.connect_nodes(last.node_id, first.node_id)
+        self.assertEqual(floor_task_poles(workflow, {'A': (0, 0)}), ([], []))
+
     def test_closing_running_floor_does_not_render_destroyed_canvas(self):
         for event in (sg.WIN_CLOSED, "Close"):
             renderer = Mock()

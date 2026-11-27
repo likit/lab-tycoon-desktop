@@ -406,3 +406,35 @@ orders and imported priorities are unchanged. Priority generation has its own
 random stream, using the run seed or scenario arrival seed for repeatability.
 Changing the STAT percentage does not change arrival gaps or processing draws.
 This setting assigns priority only; it does not change queue order.
+
+### Manual orders and specimen container labels
+
+In **Order List**, use **Container Requirements** (administrator role) to add
+container types, including the additive in the name, and assign every required
+container to each active test. Multiple selected containers mean all are required,
+not interchangeable alternatives. No clinical container assignments are seeded.
+
+Choose **New Order**, select an existing patient, optional doctor, priority, and
+one or more active tests. Patients can be registered through the existing Customers
+view. The order is saved to the selected SQLite database and the list switches to
+SQLite so it is visible. Missing container requirements prevent order creation.
+Manual orders remain unreceived, with no generated results.
+
+Tests with the same specimen type and required container type share one container
+within an order. This initial version assumes one container per such group; it
+does not calculate specimen volumes or additional tubes for capacity, collection
+timing, or handling incompatibilities. Configure distinct container types where
+separate collection is needed.
+
+**Create and print labels** saves an HTML label sheet and opens it in the default
+browser. Use its **Print labels** button for the browser's printer selection.
+Alternatively, select manually created orders in the SQLite list and choose
+**Print Container Labels**. Each saved order container has its own Code 39 barcode;
+reprints retain the same identity and collection descriptions even if catalogue
+requirements later change. Imported/legacy orders without saved containers cannot
+print labels through this flow. Printer-specific thermal label sizes are not yet
+configured; verify print scaling and scanner readability with the intended stock.
+Label files contain patient information and are saved at the location you choose.
+
+The three new tables (`containers`, `test_containers`, `order_containers`) are
+created additively on first use; existing tables and records are preserved.

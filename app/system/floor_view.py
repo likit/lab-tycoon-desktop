@@ -23,7 +23,7 @@ from app.system.floor_navigation import FloorPanController, ZoomCanvas
 from app.simulation_runs import persist_generated_run
 from app.system.equipment_animation import (animation_frame, FRAME_COUNT,
     equipment_frame_count, equipment_animation_frame)
-from app.system.floor_playback import FloorPlayback, floor_connections, tile_path, path_position
+from app.system.floor_playback import FloorPlayback, floor_connections, floor_task_poles, tile_path, path_position
 
 
 TILE_WIDTH = 128
@@ -688,6 +688,9 @@ class FloorViewRenderer:
             # Keep the cord beside the belt when a connection carries both outputs.
             cord_offset = 17 if len(kinds) == 2 else 0
             if self.show_directional_lines:
+                if not kinds:
+                    self.canvas.create_line(*points, fill='#94a3b8', width=2, arrow='last',
+                                            tags='workflow-flow')
                 for kind in kinds:
                     route = [value + (cord_offset if kind == "data" and index % 2 else 0)
                              for index, value in enumerate(points)]
@@ -717,9 +720,33 @@ class FloorViewRenderer:
                 x, y = grid_to_screen(row, col)
                 self.canvas.create_image(self.origin_x + x, self.origin_y + y + TILE_HEIGHT / 2 + (cord_offset if kind == "data" else 0),
                                          image=self._flow_icon(kind), tags="workflow-flow")
+        self.render_task_poles()
         self.render_staff()
         self.render_analyzer_capacity()
         self.render_equipment_status()
+
+    def render_task_poles(self) -> None:
+        """Draw lightweight signposts for steps without physical equipment."""
+        positions = {}
+        for item in self.floor_plan.equipment_instances:
+            cells = self.floor_plan.placement_for_instance(item).occupied_cells()
+            points = [grid_to_screen(row, col) for row, col in cells]
+            positions[item.instance_id] = (
+                self.origin_x + sum(p[0] for p in points) / len(points),
+                self.origin_y + sum(p[1] for p in points) / len(points) + TILE_HEIGHT / 2)
+        poles, links = floor_task_poles(self.workflow, positions)
+        if self.show_directional_lines:
+            for start, end in links:
+                self.canvas.create_line(*start, *end, fill='#cbd5e1', width=2,
+                                        arrow='last', dash=(5, 3), tags='workflow-flow')
+        for label, (x, y) in poles:
+            self.canvas.create_oval(x - 9, y - 4, x + 9, y + 4,
+                                    fill='#475569', outline='#94a3b8', tags='workflow-flow')
+            self.canvas.create_line(x, y, x, y - 45, fill='#cbd5e1', width=5, tags='workflow-flow')
+            self.canvas.create_rectangle(x - 70, y - 68, x + 70, y - 37,
+                                         fill='#1e293b', outline='#94a3b8', tags='workflow-flow')
+            self.canvas.create_text(x, y - 52, text=label, width=130, fill='#f8fafc',
+                                    font=('Arial', 9, 'bold'), tags='workflow-flow')
 
     def render_equipment_status(self) -> None:
         if self.workflow is None:
@@ -1483,6 +1510,11 @@ def create_floor_view_window(project: LabTycoonProject, *, main_workspace: bool 
                         f"Cannot place {equipment.name} at row {cell[0]}, column {cell[1]}"
                     )
                 else:
+                    if equipment.workflow_capable:
+                        from app.system.floor_equipment import ensure_floor_equipment_node
+                        workflow = workflow_labels[window['-FLOOR-WORKFLOW-'].get()]
+                        ensure_floor_equipment_node(project, workflow, instance.instance_id)
+                        renderer.workflow = workflow
                     floor_plan.finish_placement()
                     floor_plan.select_equipment_at(*cell)
                     window["-REMOVE-EQUIPMENT-"].update(disabled=False)
@@ -1602,6 +1634,11 @@ def create_floor_view_window(project: LabTycoonProject, *, main_workspace: bool 
             label="Move Equipment",
             state="disabled" if busy else "normal",
             command=lambda: window.write_event_value("-MOVE-EQUIPMENT-", None),
+        )
+        equipment_context_menu.add_command(
+            label="Add Connection…",
+            state="disabled" if busy else "normal",
+            command=lambda: window.write_event_value("-CONNECT-EQUIPMENT-", equipment_id),
         )
         equipment_context_menu.add_command(
             label="Edit Equipment",
@@ -1735,6 +1772,20 @@ def create_floor_view_window(project: LabTycoonProject, *, main_workspace: bool 
             window["-EQUIPMENT-PANEL-"].update(visible=panel_visible)
             window.refresh()
             redraw_for_size()
+        elif event == '-CONNECT-EQUIPMENT-':
+            session = renderer.live_session
+            if analysis_mode or (session is not None and session.state in ('playing', 'paused', 'saving')):
+                continue
+            from app.system.floor_equipment import connect_floor_equipment
+            workflow = workflow_labels[_values['-FLOOR-WORKFLOW-']]
+            try:
+                if connect_floor_equipment(project, workflow, _values[event], parent=window):
+                    renderer.workflow = workflow
+                    window['-FLOOR-STATUS-'].update('Outgoing connections updated. Save Project to keep changes.')
+                    window['-LAB-PROJECT-NAME-'].update(project.display_name)
+                    renderer.render()
+            except ValueError as exc:
+                sg.popup_error(str(exc), title='Add Connection', keep_on_top=True)
         elif event == '-EDIT-EQUIPMENT-':
             session = renderer.live_session
             if analysis_mode or (session is not None and session.state in ('playing', 'paused', 'saving')):

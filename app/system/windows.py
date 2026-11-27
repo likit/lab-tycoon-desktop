@@ -890,8 +890,48 @@ def create_tmlt_test_window():
     window.close()
 
 
+def _test_container_field(test_id=None):
+    from app.system.manual_orders import Container, test_containers, ensure_schema
+    ensure_schema()
+    with Session(engine) as session:
+        options = {container.name: container.id for container in
+                   session.scalars(select(Container).order_by(Container.name))}
+        selected_ids = set(session.scalars(select(test_containers.c.container_id).where(
+            test_containers.c.test_id == test_id))) if test_id is not None else set()
+        user = session.scalar(select(User).where(User.username == session_manager.current_user))
+        editable = user is not None and user.active and user.has_role('admin')
+    note = 'Select all required containers; click to select or deselect.'
+    if not options:
+        note = 'Add container types using Order List → Container Requirements.'
+    elif not editable:
+        note = 'An administrator can change container requirements.'
+    rows = [
+        [sg.Text('Containers', size=(16, 1)),
+         sg.Listbox(list(options), default_values=[name for name, container_id in options.items()
+                    if container_id in selected_ids], key='_containers', size=(45, 4),
+                    select_mode=sg.LISTBOX_SELECT_MODE_MULTIPLE, disabled=not editable)],
+        [sg.Text('', size=(16, 1)), sg.Text(note)],
+    ]
+    return rows, options, editable
+
+
+def _test_form_layout(layout):
+    # Keep the action buttons visible on smaller screens as the form grows.
+    return [[sg.Column(layout[:-1], scrollable=True, vertical_scroll_only=True,
+                       size=(760, 600), expand_x=True, expand_y=True, key='-TEST-FORM-BODY-')], layout[-1]]
+
+
+def _create_test_form_window(title, layout):
+    window = create_window(title, layout=_test_form_layout(layout), modal=True, resizable=True)
+    frame = window['-TEST-FORM-BODY-'].TKColFrame
+    from app.ui_styles import lock_column_to_vertical_scroll
+    lock_column_to_vertical_scroll(frame, window.TKroot)
+    return window
+
+
 @login_required
 def create_tmlt_test_form_window(data):
+    container_rows, container_options, containers_editable = _test_container_field()
     layout = [
         [sg.Text('Code', size=(16, 1)), sg.InputText(key='code')],
         [sg.Text('Label', size=(16, 1)), sg.InputText(key='label')],
@@ -900,6 +940,7 @@ def create_tmlt_test_form_window(data):
         [sg.Text('TMLT Code', size=(16, 1)), sg.InputText(data[0], disabled=True, key='tmlt_code')],
         [sg.Text('TMLT Name', size=(16, 1)), sg.InputText(data[1], disabled=True, key='tmlt_name')],
         [sg.Text('Specimens', size=(16, 1)), sg.InputText(data[2], key='specimens')],
+        *container_rows,
         [sg.Text('Component', size=(16, 1)), sg.InputText(data[12], key='component')],
         [sg.Text('Method', size=(16, 1)), sg.InputText(data[3], key='method')],
         [sg.Text('Unit', size=(16, 1)), sg.InputText(data[4], key='unit')],
@@ -916,16 +957,22 @@ def create_tmlt_test_form_window(data):
         [sg.Button('Add', button_color=('white', 'green')), sg.CloseButton('Close', size=(8, 1), button_color=DANGER_BUTTON_COLOR)]
     ]
 
-    window = create_window('Test Form', layout=layout, modal=True)
+    window = _create_test_form_window('Test Form', layout)
 
     while True:
         event, values = window.read()
         if event in ['CloseButton', sg.WIN_CLOSED]:
             break
         elif event == 'Add':
-            new_test = Test(**values)
+            new_test = Test(**{key: value for key, value in values.items()
+                               if key != '_containers'})
             with Session(engine) as session:
                 session.add(new_test)
+                if containers_editable:
+                    from app.system.manual_orders import save_test_containers
+                    session.flush()
+                    save_test_containers(session, new_test.id,
+                        [container_options[name] for name in values.get('_containers', [])])
                 session.commit()
                 logger.info(f'ADD NEW TMLT TEST: {values["code"]}')
                 sg.popup_ok(f"{new_test} added.")
@@ -935,6 +982,7 @@ def create_tmlt_test_form_window(data):
 
 @login_required
 def create_tmlt_test_edit_form_window(data):
+    container_rows, container_options, containers_editable = _test_container_field(data['id'])
     layout = [
         [sg.Text('Code', size=(16, 1)), sg.InputText(data['code'], key='code')],
         [sg.Text('Label', size=(16, 1)), sg.InputText(data['label'], key='label')],
@@ -943,6 +991,7 @@ def create_tmlt_test_edit_form_window(data):
         [sg.Text('TMLT Code', size=(16, 1)), sg.InputText(data['tmlt_code'], disabled=True, key='tmlt_code')],
         [sg.Text('TMLT Name', size=(16, 1)), sg.InputText(data['tmlt_name'], disabled=True, key='tmlt_name')],
         [sg.Text('Specimens', size=(16, 1)), sg.InputText(data['specimens'], key='specimens')],
+        *container_rows,
         [sg.Text('Component', size=(16, 1)), sg.InputText(data['component'], key='component')],
         [sg.Text('Method', size=(16, 1)), sg.InputText(data['method'], key='method')],
         [sg.Text('Unit', size=(16, 1)), sg.InputText(data['unit'], key='unit')],
@@ -961,7 +1010,7 @@ def create_tmlt_test_edit_form_window(data):
         [sg.Button('Update', button_color=('white', 'green')), sg.CloseButton('Close', size=(8, 1), button_color=DANGER_BUTTON_COLOR)]
     ]
 
-    window = create_window('Test Edit Form', layout=layout, modal=True)
+    window = _create_test_form_window('Test Edit Form', layout)
 
     while True:
         event, values = window.read()
@@ -971,8 +1020,14 @@ def create_tmlt_test_edit_form_window(data):
             #TODO: add updater
             with Session(engine) as session:
                 test = session.scalar(select(Test).where(Test.id == data['id']))
-                test.update_from_dict(values, session)
+                test.update_from_dict({key: value for key, value in values.items()
+                                       if key != '_containers'}, session, commit=False)
                 session.add(test)
+                if containers_editable:
+                    from app.system.manual_orders import save_test_containers
+                    session.flush()
+                    save_test_containers(session, test.id,
+                        [container_options[name] for name in values.get('_containers', [])])
                 session.commit()
                 logger.info(f'UPDATED TEST: {values["code"]}')
                 sg.popup_ok(f"{test} data has been saved.")
@@ -982,6 +1037,7 @@ def create_tmlt_test_edit_form_window(data):
 
 @login_required
 def create_custom_test_form_window():
+    container_rows, container_options, containers_editable = _test_container_field()
     layout = [
         [sg.Text('Code', size=(16, 1)), sg.InputText(key='code')],
         [sg.Text('Label', size=(16, 1)), sg.InputText(key='label')],
@@ -990,6 +1046,7 @@ def create_custom_test_form_window():
         [sg.Text('TMLT Code', size=(16, 1)), sg.InputText(key='tmlt_code')],
         [sg.Text('TMLT Name', size=(16, 1)), sg.InputText(key='tmlt_name')],
         [sg.Text('Specimens', size=(16, 1)), sg.InputText(key='specimens')],
+        *container_rows,
         [sg.Text('Component', size=(16, 1)), sg.InputText(key='component')],
         [sg.Text('Method', size=(16, 1)), sg.InputText(key='method')],
         [sg.Text('Unit', size=(16, 1)), sg.InputText(key='unit')],
@@ -1006,16 +1063,22 @@ def create_custom_test_form_window():
         [sg.Button('Add', button_color=('white', 'green')), sg.CloseButton('Close', size=(8, 1), button_color=DANGER_BUTTON_COLOR)]
     ]
 
-    window = create_window('Custom Test Form', layout=layout, modal=True)
+    window = _create_test_form_window('Custom Test Form', layout)
 
     while True:
         event, values = window.read()
         if event in ['CloseButton', sg.WIN_CLOSED]:
             break
         elif event == 'Add':
-            new_test = Test(**values)
+            new_test = Test(**{key: value for key, value in values.items()
+                               if key != '_containers'})
             with Session(engine) as session:
                 session.add(new_test)
+                if containers_editable:
+                    from app.system.manual_orders import save_test_containers
+                    session.flush()
+                    save_test_containers(session, new_test.id,
+                        [container_options[name] for name in values.get('_containers', [])])
                 session.commit()
                 logger.info(f'ADD NEW CUSTOM TEST: {values["code"]}')
                 sg.popup_ok(f"{new_test} added.")
@@ -1329,6 +1392,9 @@ def create_order_list_window():
     flagged_data = flagged_order_rows(flagged_orders)
 
     layout = [
+        [sg.Button('New Order', key='-NEW-MANUAL-ORDER-'),
+         sg.Button('Print Container Labels', key='-PRINT-CONTAINER-LABELS-'),
+         sg.Button('Container Requirements', key='-CONTAINER-REQUIREMENTS-')],
         [sg.Button('Analyze', key='-ANALYZE-SELECTED-ORDERS-'),
          sg.Button('Analyze All', key='-ANALYZE-ALL-ORDERS-'),
          sg.Text('Pending tests in selected orders, or all orders displayed below.')],
@@ -1406,6 +1472,22 @@ def create_order_list_window():
         event, values = window.read()
         if event in ('Close', 'Exit', sg.WIN_CLOSED):
             break
+        elif event == '-CONTAINER-REQUIREMENTS-':
+            from app.system.manual_order_ui import configure_containers
+            configure_containers()
+        elif event == '-NEW-MANUAL-ORDER-':
+            from app.system.manual_order_ui import new_manual_order
+            if new_manual_order() is not None:
+                set_selected_order_source(use_sqlite_order_source())
+                window['-DATA-SOURCE-'].update('SQLite')
+                data, flagged_orders, flagged_data = refresh_source_views(window)
+        elif event == '-PRINT-CONTAINER-LABELS-':
+            from app.system.manual_order_ui import print_labels
+            selected = values.get('-ORDER-TABLE-', [])
+            if type(get_active_order_source()) is not SQLiteOrderSource or not selected:
+                sg.popup_error('Select SQLite and one or more manually created orders to print labels.')
+            else:
+                print_labels([data[index][0] for index in selected])
         elif event in ('-ANALYZE-SELECTED-ORDERS-', '-ANALYZE-ALL-ORDERS-'):
             if not isinstance(get_active_order_source(), SQLiteOrderSource):
                 sg.popup_error('Select SQLite or import a Simulation run to analyze LIS orders.', keep_on_top=True)
